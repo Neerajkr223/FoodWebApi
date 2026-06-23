@@ -1,0 +1,218 @@
+﻿using FoodWeb.Data;
+using FoodWeb.Models;
+using FoodWeb.Models.Dto;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using System.Net;
+
+namespace FoodWeb.Controllers
+{
+    [Route("api/MenuItem")]
+    [ApiController]
+    public class MenuItemController : Controller
+    {
+        private readonly ApplicationDbContext _db;
+        private readonly ApiResponse _response;
+        private readonly IWebHostEnvironment _env;
+
+        public MenuItemController(ApplicationDbContext db, IWebHostEnvironment env)
+        {
+            _db = db;
+            _response = new ApiResponse();
+            _env = env;
+        }
+
+        [HttpGet]
+        public IActionResult GetMenuItems()
+        {
+            List<MenuItem> menuItems = _db.MenuItems.ToList();
+
+            List<OrderDetail> orderDetailsWithRatings = _db.OrderDetails.Where(u => u.Rating != null).ToList();
+
+            foreach (var menuItem in menuItems)
+            {
+                var ratings = orderDetailsWithRatings
+                    .Where(u => u.MenuItemId == menuItem.Id)
+                    .Select(u => u.Rating.Value);
+
+                double avgRating = ratings.Any() ? ratings.Average() : 0;
+
+                menuItem.Rating = avgRating;
+            }
+
+            _response.Result = menuItems;
+            _response.StatusCode = HttpStatusCode.OK;
+
+            return Ok(_response);
+        }
+
+        [HttpGet("{id:int}", Name = "GetMenuItem")]
+        public IActionResult GetMenuItems(int id)
+        {
+            if (id == 0)
+            {
+                _response.StatusCode = HttpStatusCode.BadRequest;
+                _response.IsSuccess = false;
+                return BadRequest(_response);
+            }
+
+            MenuItem? menuItem = _db.MenuItems.FirstOrDefault(u => u.Id == id);
+
+            if (menuItem == null) // ✅ FIX: null check added
+            {
+                _response.StatusCode = HttpStatusCode.NotFound;
+                _response.IsSuccess = false;
+                return NotFound(_response);
+            }
+
+            List<OrderDetail> orderDetailsWithRatings = _db.OrderDetails
+                .Where(u => u.Rating != null && u.MenuItemId == menuItem.Id)
+                .ToList();
+
+            var ratings = orderDetailsWithRatings.Select(u => u.Rating.Value);
+            double avgRating = ratings.Any() ? ratings.Average() : 0;
+
+            menuItem.Rating = avgRating;
+
+            _response.Result = menuItem;
+            _response.StatusCode = HttpStatusCode.OK;
+
+            return Ok(_response);
+        }
+
+        [HttpPost]
+        public async Task<ActionResult<ApiResponse>> CreateMenuItem([FromForm] MenuItemCreateDTO menuItemCreateDTO)
+        {
+            try
+            {
+                if (ModelState.IsValid)
+                {
+                    if (menuItemCreateDTO.File == null || menuItemCreateDTO.File.Length == 0)
+                    {
+                        _response.IsSuccess = false;
+                        _response.StatusCode = HttpStatusCode.BadRequest;
+                        _response.ErrorMessages = ["File is required"];
+                        return BadRequest(_response);
+                    }
+
+                    var imagesPath = Path.Combine(_env.WebRootPath, "images");
+
+                    if (!Directory.Exists(imagesPath))
+                    {
+                        Directory.CreateDirectory(imagesPath);
+                    }
+
+                    var filePath = Path.Combine(imagesPath, menuItemCreateDTO.File.FileName);
+
+                    if (System.IO.File.Exists(filePath))
+                    {
+                        System.IO.File.Delete(filePath);
+                    }
+
+                    using (var stream = new FileStream(filePath, FileMode.Create))
+                    {
+                        await menuItemCreateDTO.File.CopyToAsync(stream);
+                    }
+
+                    MenuItem menuItem = new()
+                    {
+                        Name = menuItemCreateDTO.Name,
+                        Description = menuItemCreateDTO.Description,
+                        Price = menuItemCreateDTO.Price,
+                        Category = menuItemCreateDTO.Category,
+                        SpecialTag = menuItemCreateDTO.SpecialTag,
+                        Image = "images/" + menuItemCreateDTO.File.FileName
+                    };
+
+                    _db.MenuItems.Add(menuItem);
+                    await _db.SaveChangesAsync();
+
+                    _response.Result = menuItem; // ✅ FIX
+                    _response.StatusCode = HttpStatusCode.Created;
+
+                    return CreatedAtRoute("GetMenuItem", new { id = menuItem.Id }, _response);
+                }
+                else
+                {
+                    _response.IsSuccess = false;
+                }
+            }
+            catch (Exception ex)
+            {
+                _response.IsSuccess = false;
+                _response.ErrorMessages = [ex.ToString()];
+            }
+
+            return BadRequest(_response);
+        }
+
+        [HttpPut("{id:int}")]
+        public async Task<ActionResult<ApiResponse>> UpdateMenuItem(int id, [FromForm] MenuItemUpdateDTO menuItemUpdateDTO)
+        {
+            if (menuItemUpdateDTO.Id != id)
+            {
+                return BadRequest();
+            }
+
+            var menuItemFromDb = await _db.MenuItems.FirstOrDefaultAsync(u => u.Id == id);
+
+            if (menuItemFromDb == null)
+            {
+                return NotFound();
+            }
+
+            menuItemFromDb.Name = menuItemUpdateDTO.Name;
+            menuItemFromDb.Description = menuItemUpdateDTO.Description;
+            menuItemFromDb.Price = menuItemUpdateDTO.Price;
+            menuItemFromDb.Category = menuItemUpdateDTO.Category;
+            menuItemFromDb.SpecialTag = menuItemUpdateDTO.SpecialTag;
+
+            if (menuItemUpdateDTO.File != null)
+            {
+                // ❗ TODO: image update logic (optional)
+            }
+
+            await _db.SaveChangesAsync();
+
+            return Ok();
+        }
+
+        [HttpDelete("{id:int}")] 
+        public async Task<ActionResult<ApiResponse>> DeleteMenuItem(int id)
+        {
+            try
+            {
+                if (id == 0)
+                {
+                    return BadRequest();
+                }
+
+                MenuItem? menuItemFromDb = await _db.MenuItems.FirstOrDefaultAsync(u => u.Id == id);
+
+                if (menuItemFromDb == null)
+                {
+                    return NotFound();
+                }
+
+                var filePath_OldFile = Path.Combine(
+                    _env.WebRootPath,
+                    menuItemFromDb.Image.Replace("/", "\\")
+                );
+
+                if (System.IO.File.Exists(filePath_OldFile))
+                {
+                    System.IO.File.Delete(filePath_OldFile);
+                }
+
+                _db.MenuItems.Remove(menuItemFromDb);
+                await _db.SaveChangesAsync();
+
+                return Ok();
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(ex.Message);
+            }
+        }
+    }
+}
